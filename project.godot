@@ -1,0 +1,11 @@
+; Engine configuration file.
+; Minimal project so the addon's class_name scripts register and the headless
+; test / benchmark / example run. The addon itself needs no project settings.
+
+config_version=5
+
+[application]
+
+config/name="Spatial Hash"
+config/features=PackedStringArray("4.4")
+run/main_scene="res://addons/spatial_hash/example/example.tscn"

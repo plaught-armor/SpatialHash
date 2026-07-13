@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  gdscript:
+    name: Validate + test GDScript
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install gdtoolkit
+        run: pip install "gdtoolkit==4.*"
+
+      - name: Parse-check all GDScript
+        run: find addons tests -name '*.gd' -print0 | xargs -0 -r gdparse
+
+      - name: Set up Godot
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: 4.4.0
+          use-dotnet: false
+
+      - name: Import project
+        run: godot --headless --import
+
+      - name: Run correctness tests
+        run: godot --headless --script tests/test_spatial_hash.gd
