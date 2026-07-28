@@ -5,9 +5,9 @@ A uniform spatial-hash grid for Godot 4.4+ — answer *"which agents are near po
 Built for boids, perception sweeps, flow fields, proximity triggers, splitting-damage — anywhere a per-frame O(N²) neighbor scan is the bottleneck.
 
 ```
-N= 1000  grid  3438 us   brute  43548 us   12.7x
-N= 5000  grid  6889 us   brute 220229 us   32.0x
-N=20000  grid 16222 us   brute 904441 us   55.8x
+N= 1000  grid  3230 us   brute  44258 us   13.7x
+N= 5000  grid  6108 us   brute 223889 us   36.7x
+N=20000  grid 13053 us   brute 887488 us   68.0x
 ```
 *(SpatialHash2D, 2000 radius queries, build-once-per-frame. `addons/spatial_hash/benchmark/benchmark.gd`, Godot 4.8.dev. Absolute numbers drift with hardware; the ratio and its growth with N are the point.)*
 
@@ -71,6 +71,8 @@ Both `SpatialHash2D` and `SpatialHash3D` (swap `Vector2`→`Vector3`):
 | `clear() -> void` / `size() -> int` / `cell_count() -> int` | |
 
 **Contract:** the `positions` array passed to any query MUST be the one whose indices you inserted — the indices in the grid are positions into it (the SoA join key). `out` is appended to, so `clear()` it yourself between queries to reuse the buffer.
+
+**On `cell_size`:** the sweet spot is ~the typical query radius. Too large and every query drags in neighbours it must then reject one by one; too small and `query_nearest` has to expand through more rings to reach k. A `cell_size` far *below* the typical gap between points is the degenerate case — the ring walk would probe a vast empty span — so `query_nearest` caps that walk and falls back to a single sweep of the occupied cells, which is exact and bounded. That is a safety net, not a substitute for tuning: it costs O(occupied cells) per query.
 
 ## Example
 

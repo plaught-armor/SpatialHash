@@ -25,6 +25,7 @@ func _initialize() -> void:
 	_test_3d_nearest()
 	_test_3d_incremental()
 	_test_sparse_nearest()
+	_test_degenerate_cell_size()
 	_test_packed_bucket_aliasing()
 	_test_tied_distances()
 	_test_build_matches_incremental()
@@ -303,6 +304,62 @@ func _test_packed_bucket_aliasing() -> void:
 	_check(cells[key][0] == 99, "engine: element write via a local lands in the Dictionary")
 	bucket.resize(2)
 	_check(cells[key].size() == 2, "engine: resize via a local lands in the Dictionary")
+
+
+# A cell_size far below the typical gap between points is a misconfiguration, but
+# it must stay bounded rather than melting: ring expansion would otherwise probe
+# O(ring^2) / O(ring^3) empty cells before reaching the first occupied one. Before
+# the sweep fallback, the 2D case below took ~25 s for these 200 queries and the 3D
+# case did not finish. Correctness is still checked against brute force — the
+# fallback restarts the top-k, so it must produce the same answer, not just fast.
+func _test_degenerate_cell_size() -> void:
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = SEED ^ 0x9999
+	var n: int = 40
+	var spread: float = 500.0
+	var pos: PackedVector2Array = []
+	pos.resize(n)
+	for i: int in n:
+		pos[i] = Vector2(rng.randf_range(-spread, spread), rng.randf_range(-spread, spread))
+	var pos3: PackedVector3Array = []
+	pos3.resize(n)
+	for i: int in n:
+		pos3[i] = Vector3(
+			rng.randf_range(-spread, spread),
+			rng.randf_range(-spread, spread),
+			rng.randf_range(-spread, spread),
+		)
+	# cell_size 0.5 over a 1000-unit spread: ~2000 cells across, 40 points in them.
+	var grid: SpatialHash2D = SpatialHash2D.new(0.5)
+	grid.build(pos)
+	var grid3: SpatialHash3D = SpatialHash3D.new(0.5)
+	grid3.build(pos3)
+	var t0: int = Time.get_ticks_usec()
+	for trial: int in 20:
+		var c: Vector2 = Vector2(rng.randf_range(-spread, spread), rng.randf_range(-spread, spread))
+		var out: PackedInt32Array = []
+		grid.query_nearest(pos, c, 5, out)
+		_check(
+			_eq_float(_dists_2d(pos, out, c), _brute_2d_nearest_dists(pos, c, 5)),
+			"2D degenerate cell_size still exact",
+		)
+		var c3: Vector3 = Vector3(
+			rng.randf_range(-spread, spread),
+			rng.randf_range(-spread, spread),
+			rng.randf_range(-spread, spread),
+		)
+		var out3: PackedInt32Array = []
+		grid3.query_nearest(pos3, c3, 5, out3)
+		_check(
+			_eq_float(_dists_3d(pos3, out3, c3), _brute_3d_nearest_dists(pos3, c3, 5)),
+			"3D degenerate cell_size still exact",
+		)
+	# Generous bound — the point is that it is bounded at all, not the exact figure.
+	var elapsed_ms: int = (Time.get_ticks_usec() - t0) / 1000
+	_check(
+		elapsed_ms < 2000,
+		"degenerate cell_size stays bounded (%d ms for 40 queries)" % elapsed_ms,
+	)
 
 
 # Every distance ties, so the k-th cut is decided entirely by tie-breaking.

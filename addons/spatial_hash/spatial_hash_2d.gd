@@ -222,19 +222,32 @@ func query_nearest(positions: PackedVector2Array, center: Vector2, k: int, out: 
 	# list. Measured 1.7x (k=1) to 2.9x (k=32) over collect-then-select.
 	var best_d2: PackedFloat32Array = []
 	var best_i: PackedInt32Array = []
+	# Ring expansion is output-sensitive, which degenerates when the grid is sparse
+	# relative to its span (a cell_size far below the typical gap between points):
+	# reaching the first occupied cell costs O(ring^2) probes of empty space. Cap the
+	# probing at roughly what sweeping every occupied cell would cost, then do
+	# exactly that. The fallback restarts the top-k from empty, so no index can be
+	# offered twice and the answer is identical to the ring walk's.
+	# Walking out to ring R probes (2R+1)^2 cells, so the budget collapses to a ring
+	# limit computed once — no per-ring metering on the common path.
+	var walk_limit: int = int((sqrt(float(4 * _cells.size() + 64)) - 1.0) * 0.5)
 	for ring: int in max_ring + 1:
-		_scan_ring(positions, center, c0, ring, k, best_d2, best_i)
-		if best_d2.size() < k:
-			continue
-		# After fully scanning ring R, any unexamined point sits in a cell at
-		# Chebyshev distance >= R+1, hence Euclidean distance >= R * cell_size
-		# from `center` (center may sit at c0's far edge). Stop once the k-th
-		# best is within that guaranteed-clear band.
-		var band: float = ring * _cell_size
-		# `<=` is the conservative side: a point in an unexamined ring sits
-		# strictly beyond `band`, so stopping on equality can never miss one.
-		if best_d2[k - 1] <= band * band:
+		if ring > walk_limit:
+			best_d2.clear()
+			best_i.clear()
+			_scan_all_cells(positions, center, k, best_d2, best_i)
 			break
+		_scan_ring(positions, center, c0, ring, k, best_d2, best_i)
+		if best_d2.size() >= k:
+			# After fully scanning ring R, any unexamined point sits in a cell at
+			# Chebyshev distance >= R+1, hence Euclidean distance >= R * cell_size
+			# from `center` (center may sit at c0's far edge). Stop once the k-th
+			# best is within that guaranteed-clear band.
+			var band: float = ring * _cell_size
+			# `<=` is the conservative side: a point in an unexamined ring sits
+			# strictly beyond `band`, so stopping on equality can never miss one.
+			if best_d2[k - 1] <= band * band:
+				break
 	out.append_array(best_i)
 	return best_i.size()
 
@@ -262,9 +275,26 @@ func _scan_ring(
 		_scan_cell(positions, center, Vector2i(c0.x + ring, c0.y + dy), k, best_d2, best_i)
 
 
+# Offer every occupied cell to the running top-k, ignoring geometry — the sparse
+# fallback. Costs one pass over the occupied cells and the indices in them, with no
+# ring expansion, so it bounds a query that would otherwise walk empty space.
+func _scan_all_cells(
+	positions: PackedVector2Array,
+	center: Vector2,
+	k: int,
+	best_d2: PackedFloat32Array,
+	best_i: PackedInt32Array,
+) -> void:
+	for key: Vector2i in _cells:
+		_scan_cell(positions, center, key, k, best_d2, best_i)
+
+
 # Offer one cell's indices to the running top-k. `best_d2` stays sorted ascending
 # and never exceeds k entries; `best_i` shadows it index-for-index. Ties resolve in
-# arbitrary order (strict `>` in the shift, C11).
+# arbitrary order (strict `>` in the shift, C11). Caller guarantees k > 0.
+#
+# The bucket loop is inline rather than split into a takes-a-bucket helper: this
+# runs once per probed cell on the hot path, and the extra call measured 1.15x.
 func _scan_cell(
 	positions: PackedVector2Array,
 	center: Vector2,
