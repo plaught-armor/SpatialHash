@@ -24,6 +24,10 @@ func _initialize() -> void:
 	_test_3d_radius()
 	_test_3d_nearest()
 	_test_3d_incremental()
+	_test_sparse_nearest()
+	_test_packed_bucket_aliasing()
+	_test_tied_distances()
+	_test_build_matches_incremental()
 	if _failures == 0:
 		print("[test_spatial_hash] ALL PASS — %d checks" % _checks)
 		quit(0)
@@ -50,15 +54,15 @@ func _test_2d_radius() -> void:
 	_check(grid.size() == N, "2D size after build == N")
 	var out: PackedInt32Array = []
 	for trial: int in TRIALS:
-		var center: Vector2 = Vector2(
-			rng.randf_range(0.0, WORLD),
-			rng.randf_range(0.0, WORLD),
-		)
+		var center: Vector2 = Vector2(rng.randf_range(0.0, WORLD), rng.randf_range(0.0, WORLD))
 		out.clear()
 		grid.query_radius(pos, center, RADIUS, out)
 		var got: PackedInt32Array = _sorted(out)
 		var want: PackedInt32Array = _brute_2d_radius(pos, center, RADIUS)
-		_check(_eq_int(got, want), "2D radius trial matches brute (got %d want %d)" % [got.size(), want.size()])
+		_check(
+			_eq_int(got, want),
+			"2D radius trial matches brute (got %d want %d)" % [got.size(), want.size()],
+		)
 
 
 func _test_2d_nearest() -> void:
@@ -69,10 +73,7 @@ func _test_2d_nearest() -> void:
 	grid.build(pos)
 	var out: PackedInt32Array = []
 	for trial: int in TRIALS:
-		var center: Vector2 = Vector2(
-			rng.randf_range(0.0, WORLD),
-			rng.randf_range(0.0, WORLD),
-		)
+		var center: Vector2 = Vector2(rng.randf_range(0.0, WORLD), rng.randf_range(0.0, WORLD))
 		var k: int = rng.randi_range(1, 10)
 		out.clear()
 		var n: int = grid.query_nearest(pos, center, k, out)
@@ -131,7 +132,10 @@ func _test_2d_edges() -> void:
 	var pos: PackedVector2Array = []
 	var out: PackedInt32Array = []
 	_check(grid.query_nearest(pos, Vector2.ZERO, 5, out) == 0, "2D nearest on empty == 0")
-	_check(grid.query_radius(pos, Vector2.ZERO, RADIUS, out) == 0, "2D radius on empty examines 0 cells")
+	_check(
+		grid.query_radius(pos, Vector2.ZERO, RADIUS, out) == 0,
+		"2D radius on empty examines 0 cells",
+	)
 	# negative coordinates (floor division must land in negative cells).
 	pos.resize(2)
 	pos[0] = Vector2(-30, -30)
@@ -165,7 +169,10 @@ func _test_3d_radius() -> void:
 		grid.query_radius(pos, center, RADIUS, out)
 		var got: PackedInt32Array = _sorted(out)
 		var want: PackedInt32Array = _brute_3d_radius(pos, center, RADIUS)
-		_check(_eq_int(got, want), "3D radius trial matches brute (got %d want %d)" % [got.size(), want.size()])
+		_check(
+			_eq_int(got, want),
+			"3D radius trial matches brute (got %d want %d)" % [got.size(), want.size()],
+		)
 
 
 func _test_3d_nearest() -> void:
@@ -209,6 +216,127 @@ func _test_3d_incremental() -> void:
 	out.clear()
 	grid.query_radius(pos, Vector3(50, 50, 50), 5.0, out)
 	_check(not _has(out, 2) and grid.size() == 2, "3D remove works")
+
+# --- sparse clouds -----------------------------------------------------------
+
+
+# The dense trials above never push nearest-K past a ring or two. A handful of
+# points spread over a wide grid forces deep ring expansion, which is where a
+# gap in the shell walk (a cell at Chebyshev distance R never visited) would show
+# up as a silently wrong neighbour set. Brute force is the oracle.
+func _test_sparse_nearest() -> void:
+	for trial: int in 24:
+		var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+		rng.seed = SEED ^ (0x5A5A + trial)
+		var n: int = rng.randi_range(1, 40)
+		var cell: float = [4.0, 12.0, 30.0][trial % 3]
+		var spread: float = 400.0
+
+		var pos: PackedVector2Array = []
+		pos.resize(n)
+		for i: int in n:
+			pos[i] = Vector2(rng.randf_range(-spread, spread), rng.randf_range(-spread, spread))
+		var grid: SpatialHash2D = SpatialHash2D.new(cell)
+		grid.build(pos)
+		for q: int in 6:
+			var c: Vector2 = Vector2(
+				rng.randf_range(-spread, spread),
+				rng.randf_range(-spread, spread),
+			)
+			var k: int = rng.randi_range(1, n + 3)
+			var out: PackedInt32Array = []
+			grid.query_nearest(pos, c, k, out)
+			_check(out.size() == mini(k, n), "2D sparse nearest count (cell=%.0f k=%d)" % [cell, k])
+			_check(
+				_eq_float(_dists_2d(pos, out, c), _brute_2d_nearest_dists(pos, c, k)),
+				"2D sparse nearest profile (cell=%.0f n=%d k=%d)" % [cell, n, k],
+			)
+
+		# Tighter span in 3D: the shell is a surface, so a wide sparse cube would
+		# spend the whole test walking empty cells.
+		var span3: float = 60.0
+		var pos3: PackedVector3Array = []
+		pos3.resize(n)
+		for i: int in n:
+			pos3[i] = Vector3(
+				rng.randf_range(-span3, span3),
+				rng.randf_range(-span3, span3),
+				rng.randf_range(-span3, span3),
+			)
+		var grid3: SpatialHash3D = SpatialHash3D.new(cell)
+		grid3.build(pos3)
+		for q: int in 6:
+			var c3: Vector3 = Vector3(
+				rng.randf_range(-span3, span3),
+				rng.randf_range(-span3, span3),
+				rng.randf_range(-span3, span3),
+			)
+			var k: int = rng.randi_range(1, n + 3)
+			var out3: PackedInt32Array = []
+			grid3.query_nearest(pos3, c3, k, out3)
+			_check(
+				out3.size() == mini(k, n),
+				"3D sparse nearest count (cell=%.0f k=%d)" % [cell, k],
+			)
+			_check(
+				_eq_float(_dists_3d(pos3, out3, c3), _brute_3d_nearest_dists(pos3, c3, k)),
+				"3D sparse nearest profile (cell=%.0f n=%d k=%d)" % [cell, n, k],
+			)
+
+
+# `_insert` and `_erase` edit a bucket through the Dictionary and never store it
+# back, which is only correct because Variant holds a packed array behind a shared
+# refcounted handle — the bucket reached through the Dictionary IS the stored one.
+# Verified on 4.4.1 / 4.6 / 4.7 / 4.8.dev. If an engine version ever copy-on-write
+# detaches instead, every bucket edit would silently vanish; assert the engine
+# behaviour directly so the failure names its own cause instead of surfacing as a
+# baffling lost-index bug somewhere in `remove()`.
+func _test_packed_bucket_aliasing() -> void:
+	var cells: Dictionary[Vector2i, PackedInt32Array] = { }
+	var key: Vector2i = Vector2i(3, -4)
+	var seed: PackedInt32Array = [10, 20, 30]
+	cells[key] = seed
+	cells[key].append(40)
+	_check(cells[key].size() == 4, "engine: subscript append lands in the Dictionary")
+	var bucket: PackedInt32Array = cells[key]
+	bucket[0] = 99
+	_check(cells[key][0] == 99, "engine: element write via a local lands in the Dictionary")
+	bucket.resize(2)
+	_check(cells[key].size() == 2, "engine: resize via a local lands in the Dictionary")
+
+
+# Every distance ties, so the k-th cut is decided entirely by tie-breaking.
+func _test_tied_distances() -> void:
+	var dup: PackedVector2Array = []
+	dup.resize(20)
+	for i: int in 20:
+		dup[i] = Vector2(5.0, 5.0)
+	var grid: SpatialHash2D = SpatialHash2D.new(4.0)
+	grid.build(dup)
+	var out: PackedInt32Array = []
+	_check(grid.query_nearest(dup, Vector2(5.0, 5.0), 7, out) == 7, "tied nearest honours k")
+	_check(out.size() == 7, "tied nearest appends exactly k")
+
+
+# build() and a run of add() calls must produce the same grid.
+func _test_build_matches_incremental() -> void:
+	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
+	rng.seed = SEED ^ 0x7777
+	var pos: PackedVector2Array = _random_2d(rng, N)
+	var built: SpatialHash2D = SpatialHash2D.new(CELL)
+	built.build(pos)
+	var added: SpatialHash2D = SpatialHash2D.new(CELL)
+	for i: int in pos.size():
+		added.add(i, pos[i])
+	_check(built.size() == added.size(), "build vs add: same size")
+	_check(built.cell_count() == added.cell_count(), "build vs add: same occupied cells")
+	for trial: int in TRIALS:
+		var c: Vector2 = Vector2(rng.randf_range(0.0, WORLD), rng.randf_range(0.0, WORLD))
+		var a: PackedInt32Array = []
+		var b: PackedInt32Array = []
+		built.query_radius(pos, c, RADIUS, a)
+		added.query_radius(pos, c, RADIUS, b)
+		_check(_eq_int(_sorted(a), _sorted(b)), "build vs add: same radius result")
 
 # --- brute-force references --------------------------------------------------
 
