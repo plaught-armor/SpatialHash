@@ -1,18 +1,19 @@
 class_name SpatialHash2D
 extends RefCounted
-## A uniform spatial-hash grid over 2D points — the DOD answer to "who is near
-## point P?" without testing all N. The grid stores integer INDICES into a
-## caller-owned position array; it never owns the positions (D4: positions live
-## in one SoA on the caller — a manager, a `PackedVector2Array`). The hash is a
-## pure index over that array.
+## A uniform spatial-hash grid over 2D points — answers "who is near point P?"
+## without testing all N. The grid stores integer INDICES into a caller-owned
+## position array; it never owns the positions. Those live in one
+## structure-of-arrays on the caller (a manager, a `PackedVector2Array`), and the
+## hash is a pure index over it.
 ##
-## D2 — each cell is an existence-set: an agent's index is PRESENT in the bucket
-##      for the cell it occupies. The bucket IS the truth; no per-agent "cell"
-##      field to desync.
-## D4 — buckets hold only `int` indices into the caller's SoA position array.
-## D8 "do less" — a radius query visits only the cells covering the query AABB
-##      (~3x3 when cell_size ~= radius), not the whole population. Cells touched
-##      is independent of N.
+## Each cell is an existence-set: an agent's index is PRESENT in the bucket for
+## the cell it occupies. The bucket IS the truth — there is no per-agent "cell"
+## field that could desync from it. Buckets hold nothing but `int` indices into
+## the caller's position array.
+##
+## A radius query visits only the cells covering the query AABB (~3x3 when
+## cell_size ~= radius), never the whole population, so the cells touched stay
+## independent of N. The win is doing less work, not the same work faster.
 ##
 ## Two usage modes:
 ##   1. Rebuild-per-frame (`build`) — canonical when most agents move each frame
@@ -32,7 +33,7 @@ var _cells: Dictionary[Vector2i, PackedInt32Array] = { }
 ## Total indices held (sum of bucket sizes). O(1) `size()`.
 var _count: int = 0
 
-## Ceiling for the `_ring_walk_limit` search (NASA rule 2 — every loop bounded).
+## Ceiling for the `_ring_walk_limit` search, so that loop is explicitly bounded.
 const MAX_WALK_LIMIT: int = 1 << 16
 
 ## Cached ring-walk limit, valid while `_walk_limit_cells` matches `_cells.size()`.
@@ -47,7 +48,7 @@ var _max_cell: Vector2i = Vector2i.ZERO
 
 
 func _init(cell_size: float) -> void:
-	# Boundary precondition (M10) — fail loud, not assert (C12 strips in release).
+	# Boundary precondition — fail loud. Not `assert`, which release builds strip.
 	if cell_size <= 0.0:
 		push_error("[SpatialHash2D] cell_size must be > 0, got %f" % cell_size)
 		cell_size = 1.0 # keep the object usable rather than dividing by zero later
@@ -168,8 +169,9 @@ func _erase(index: int, c: Vector2i) -> void:
 	var at: int = bucket.find(index)
 	if at == -1:
 		return
-	# Swap-back removal: order within a cell is irrelevant, so O(1) not O(k) shift
-	# (avoids P6 pop-shift cost). Last element overwrites the hole, then drop tail.
+	# Swap-back removal: order within a cell is irrelevant, so this is O(1) rather
+	# than the O(k) shift a front-pop costs. Last element overwrites the hole, then
+	# the tail is dropped.
 	# `bucket` aliases the stored array (see `_insert`), so this edits it in place.
 	var last: int = bucket.size() - 1
 	bucket[at] = bucket[last]
@@ -195,7 +197,7 @@ func _ring_walk_limit() -> int:
 		return _walk_limit
 	var budget: int = 4 * cells + 64
 	var r: int = 0
-	# Bounded (NASA rule 2): (2R+1)^2 outgrows any reachable budget far below this.
+	# Explicitly bounded: (2R+1)^2 outgrows any reachable budget far below this.
 	for _step: int in MAX_WALK_LIMIT:
 		var side: int = 2 * (r + 1) + 1
 		if side * side > budget:
@@ -211,7 +213,7 @@ func _ring_walk_limit() -> int:
 ## Append to `out` the indices of agents within `radius` of `center`. Returns the
 ## number of CELLS examined — the "do less" number, ~constant regardless of N.
 ## `positions` MUST be the array whose indices were inserted (the SoA join key).
-## `out` is appended to, not cleared — caller clears/reuses it (P20 reuse-buffer).
+## `out` is appended to, not cleared — the caller clears and reuses one buffer.
 func query_radius(
 	positions: PackedVector2Array,
 	center: Vector2,
@@ -238,7 +240,7 @@ func query_radius(
 ## Returns the count appended (min(k, size())). Expands cells in Chebyshev rings
 ## from the center cell, stopping once the k-th best is provably closer than any
 ## unexamined ring. The ring count is bounded by the occupied-cell span, so the
-## loop always terminates (NASA rule 2). Heavier than `query_radius` — this is a
+## loop always terminates. Heavier than `query_radius` — this is a
 ## convenience query, not the per-frame hot path.
 func query_nearest(positions: PackedVector2Array, center: Vector2, k: int, out: PackedInt32Array) -> int:
 	if k <= 0 or _count == 0:

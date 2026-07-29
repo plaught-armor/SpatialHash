@@ -14,7 +14,7 @@ const DRIFT: float = 20.0 # world units / second
 var _pos: PackedVector2Array = []
 var _vel: PackedVector2Array = []
 var _hash: SpatialHash2D = SpatialHash2D.new(CELL)
-var _near: PackedInt32Array = [] # reused query buffer (P20)
+var _near: PackedInt32Array = [] # reused query buffer, never reallocated
 var _bounds: Vector2 = Vector2(960, 640)
 var _mouse: Vector2 = Vector2.ZERO # sampled once per frame, read by _draw
 
