@@ -74,6 +74,33 @@ Both `SpatialHash2D` and `SpatialHash3D` (swap `Vector2`→`Vector3`):
 
 **On `cell_size`:** the sweet spot is ~the typical query radius. Too large and every query drags in neighbours it must then reject one by one; too small and `query_nearest` has to expand through more rings to reach k. A `cell_size` far *below* the typical gap between points is the degenerate case — the ring walk would probe a vast empty span — so `query_nearest` caps that walk and falls back to a single sweep of the occupied cells, which is exact and bounded. That is a safety net, not a substitute for tuning: it costs O(occupied cells) per query.
 
+## Determinism (lockstep netcode, replay verification)
+
+`query_nearest` returns *a* correct k-nearest set — the distances are exact and unique. Which of several **exactly equidistant** points you get is not pinned: the base classes break ties by whichever the scan reached first, and that follows bucket order, which follows insertion history. Two grids holding identical points return identical distances but can return disjoint index sets:
+
+```gdscript
+var forward := SpatialHash2D.new(8.0)
+forward.build(points)                         # inserted 0, 1, 2, ...
+var reverse := SpatialHash2D.new(8.0)
+for i in range(points.size() - 1, -1, -1):    # same points, opposite order
+    reverse.add(i, points[i])
+# same distances, different indices, when points tie exactly
+```
+
+Fine for gameplay — you asked for *the nearest 5*, and you got five genuinely nearest. It matters only if you hash returned **indices** across machines.
+
+For that, use `SpatialHash2DDeterministic` / `SpatialHash3DDeterministic`. Same API (they subclass the originals), but candidates are ordered by *(distance, then index)* — a total order, so the result is a pure function of the point set and the query, independent of insertion order, removals, or which internal path the query took. Costs 14–18% on `query_nearest`; nothing else changes.
+
+```gdscript
+var _hash := SpatialHash2DDeterministic.new(8.0)   # drop-in; everything else identical
+```
+
+Three things it does **not** give you:
+
+- **`query_radius` ordering.** Its output order follows bucket order. Treat it as a set — `sort()` it before hashing. Membership is already deterministic.
+- **A deterministic simulation.** Your positions must already be bit-identical on every machine. That is the caller's problem, and the harder half.
+- **Agreement across mismatched engine builds.** `Vector2`/`Vector3` are `real_t`; a double-precision Godot build computes different distances than a single-precision one. Clients must run matching builds — a lockstep constraint that predates this addon.
+
 ## Example
 
 `addons/spatial_hash/example/example.tscn` (the project's main scene) — a drifting point cloud, grid rebuilt each frame, points within radius of the mouse highlighted. Run it and move the mouse: only the local neighborhood lights up.
