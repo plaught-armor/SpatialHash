@@ -4,7 +4,7 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is
 [SemVer](https://semver.org/).
 
-## [1.0.0]
+## [1.0.0] - 2026-07-29
 
 Initial release. Nothing prior shipped, so the performance pass and the
 determinism work that followed the first cut are folded in here rather than
@@ -46,13 +46,14 @@ recorded as changes against a version nobody could have used.
   cannot differ between platforms over a `libm` rounding difference.
 
 ### Performance
-Measured at N=20000 on Godot 4.8.dev; ratios hold from 4.4.1 onward. Absolute
-figures drift with hardware.
-- `query_radius` versus a brute-force O(N) scan: 13.7x at N=1000, 36.7x at
-  N=5000, 68.0x at N=20000 — the win grows with N because the cells touched
+Measured on Godot 4.8.dev, best of 7 runs pinned to one core; ratios hold from
+4.4.1 onward. Absolute figures drift with hardware.
+- `query_radius` versus a brute-force O(N) scan: 13.6x at N=1000, 36.1x at
+  N=5000, 67.9x at N=20000 — the win grows with N because the cells touched
   stay roughly constant.
 - Ordering ties by index rather than by arrival costs under 10% of
   `query_nearest` (1.00x at k=1, 0.90x at k=32) and nothing on `build()`.
 
 ### Requires
-Godot 4.4 or newer. Verified against 4.4.1, 4.6, 4.7 and 4.8.dev.
+Godot 4.4 or newer. Verified against 4.4.1, 4.6, 4.7, 4.7.1 and 4.8.dev —
+1010 checks pass on each.
