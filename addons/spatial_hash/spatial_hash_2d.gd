@@ -32,6 +32,13 @@ var _cells: Dictionary[Vector2i, PackedInt32Array] = { }
 ## Total indices held (sum of bucket sizes). O(1) `size()`.
 var _count: int = 0
 
+## Ceiling for the `_ring_walk_limit` search (NASA rule 2 — every loop bounded).
+const MAX_WALK_LIMIT: int = 1 << 16
+
+## Cached ring-walk limit, valid while `_walk_limit_cells` matches `_cells.size()`.
+var _walk_limit: int = 0
+var _walk_limit_cells: int = -1
+
 ## Occupied-cell bounding box, used to bound the nearest-K ring expansion. Only
 ## meaningful when `_count > 0`. `remove()` does NOT shrink these (conservative:
 ## a stale-wide box costs a few extra empty rings, never a wrong answer).
@@ -171,6 +178,33 @@ func _erase(index: int, c: Vector2i) -> void:
 		_cells.erase(c)
 	_count -= 1
 
+
+# Largest ring the walk may reach before sweeping every occupied cell becomes the
+# cheaper option: the largest R with (2R+1)^2 <= 4 * occupied + 64. Integer-only
+# and cached against the occupied-cell count.
+#
+# Integer rather than a float root on purpose. IEEE-754 does require `sqrt` to be
+# correctly rounded, so the float form this replaced was in fact portable — but it
+# leaned on a guarantee most readers would have to look up, and its 3D counterpart
+# (`pow`, which carries no such guarantee) was genuinely not portable. Keeping both
+# dimensions in integer arithmetic means neither has to be reasoned about: control
+# flow cannot differ between machines, so neither can the answer on exact ties.
+func _ring_walk_limit() -> int:
+	var cells: int = _cells.size()
+	if cells == _walk_limit_cells:
+		return _walk_limit
+	var budget: int = 4 * cells + 64
+	var r: int = 0
+	# Bounded (NASA rule 2): (2R+1)^2 outgrows any reachable budget far below this.
+	for _step: int in MAX_WALK_LIMIT:
+		var side: int = 2 * (r + 1) + 1
+		if side * side > budget:
+			break
+		r += 1
+	_walk_limit = r
+	_walk_limit_cells = cells
+	return r
+
 # --- queries ----------------------------------------------------------------
 
 
@@ -229,8 +263,8 @@ func query_nearest(positions: PackedVector2Array, center: Vector2, k: int, out: 
 	# exactly that. The fallback restarts the top-k from empty, so no index can be
 	# offered twice and the answer is identical to the ring walk's.
 	# Walking out to ring R probes (2R+1)^2 cells, so the budget collapses to a ring
-	# limit computed once — no per-ring metering on the common path.
-	var walk_limit: int = int((sqrt(float(4 * _cells.size() + 64)) - 1.0) * 0.5)
+	# limit — cached, so it costs one int compare per query.
+	var walk_limit: int = _ring_walk_limit()
 	for ring: int in max_ring + 1:
 		if ring > walk_limit:
 			best_d2.clear()
