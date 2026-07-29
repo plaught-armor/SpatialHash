@@ -5,11 +5,11 @@ A uniform spatial-hash grid for Godot 4.4+ — answer *"which agents are near po
 Built for boids, perception sweeps, flow fields, proximity triggers, splitting-damage — anywhere a per-frame O(N²) neighbor scan is the bottleneck.
 
 ```
-N= 1000  grid  3230 us   brute  44258 us   13.7x
-N= 5000  grid  6108 us   brute 223889 us   36.7x
-N=20000  grid 13053 us   brute 887488 us   68.0x
+N= 1000  grid  3280 us   brute  44480 us   13.6x
+N= 5000  grid  6168 us   brute 222518 us   36.1x
+N=20000  grid 13164 us   brute 894299 us   67.9x
 ```
-*(SpatialHash2D, 2000 radius queries, build-once-per-frame. `addons/spatial_hash/benchmark/benchmark.gd`, Godot 4.8.dev. Absolute numbers drift with hardware; the ratio and its growth with N are the point.)*
+*(SpatialHash2D, 2000 radius queries, build-once-per-frame. `addons/spatial_hash/benchmark/benchmark.gd`, Godot 4.8.dev, best of 7 runs pinned to one core. Absolute numbers drift with hardware; the ratio and its growth with N are the point.)*
 
 ## Design
 
