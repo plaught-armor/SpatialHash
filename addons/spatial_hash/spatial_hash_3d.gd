@@ -345,8 +345,17 @@ func _scan_all_cells(
 
 
 # Offer one cell's indices to the running top-k. `best_d2` stays sorted ascending
-# and never exceeds k entries; `best_i` shadows it index-for-index. Ties resolve in
-# arbitrary order (strict `>` in the shift, C11). Caller guarantees k > 0.
+# and never exceeds k entries; `best_i` shadows it index-for-index. Caller
+# guarantees k > 0.
+#
+# Candidates are ordered by (distance, THEN index) — a total order over distinct
+# indices. Breaking ties by arrival instead would make the answer depend on bucket
+# order, which follows insertion history, so two grids holding identical points
+# could return identical distances and disjoint identities. Ordering by index makes
+# the result a pure function of the point set and the query: independent of
+# insertion order, of removals, and of whether the query took the ring walk or the
+# sparse sweep. Costs under 10% here and buys a result you can hash across
+# machines (lockstep, replays).
 #
 # The bucket loop is inline rather than split into a takes-a-bucket helper: this
 # runs once per probed cell on the hot path, and the extra call measured 1.15x.
@@ -361,18 +370,28 @@ func _scan_cell(
 	if not _cells.has(key):
 		return
 	var full: bool = best_d2.size() >= k
+	# Only read when `full`, so the not-full values are never consulted.
 	var worst: float = best_d2[best_d2.size() - 1] if full else 0.0
+	var worst_i: int = best_i[best_i.size() - 1] if full else 0
 	for idx: int in _cells[key]:
 		var d2: float = positions[idx].distance_squared_to(center)
-		if full and d2 >= worst:
-			continue # cannot make the cut — one compare and out
+		if full:
+			# Strictly farther is the overwhelmingly common rejection, so it is
+			# tested alone — one compare and out. Only an exact tie consults the
+			# index, and a tie with a smaller index must displace the tail.
+			if d2 > worst:
+				continue
+			# `>=`, not `>`: an entry equal on BOTH distance and index is the tail
+			# itself, so it is already in the set and must not be inserted again.
+			if d2 == worst and idx >= worst_i:
+				continue
 		var at: int = best_d2.size()
 		if full:
 			at -= 1 # the tail is about to fall off the end
 		else:
 			best_d2.resize(at + 1)
 			best_i.resize(at + 1)
-		while at > 0 and best_d2[at - 1] > d2:
+		while at > 0 and (best_d2[at - 1] > d2 or (best_d2[at - 1] == d2 and best_i[at - 1] > idx)):
 			best_d2[at] = best_d2[at - 1]
 			best_i[at] = best_i[at - 1]
 			at -= 1
@@ -381,3 +400,4 @@ func _scan_cell(
 		full = best_d2.size() >= k
 		if full:
 			worst = best_d2[best_d2.size() - 1]
+			worst_i = best_i[best_i.size() - 1]

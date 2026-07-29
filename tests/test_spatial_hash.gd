@@ -26,7 +26,7 @@ func _initialize() -> void:
 	_test_3d_incremental()
 	_test_sparse_nearest()
 	_test_degenerate_cell_size()
-	_test_deterministic_variant()
+	_test_tie_determinism()
 	_test_packed_bucket_aliasing()
 	_test_tied_distances()
 	_test_build_matches_incremental()
@@ -81,8 +81,8 @@ func _test_2d_nearest() -> void:
 		var n: int = grid.query_nearest(pos, center, k, out)
 		_check(n == out.size(), "2D nearest returned count == out size")
 		_check(n == mini(k, N), "2D nearest count == min(k, N)")
-		# Compare the sorted distance profile — indices can differ on exact ties,
-		# distances cannot.
+		# Distance profile, not identities: this case asserts correctness, while
+		# _test_tie_determinism owns the which-index-on-a-tie question.
 		var got_d: PackedFloat32Array = _dists_2d(pos, out, center)
 		var want_d: PackedFloat32Array = _brute_2d_nearest_dists(pos, center, k)
 		_check(_eq_float(got_d, want_d), "2D nearest distance profile matches brute (k=%d)" % k)
@@ -363,11 +363,12 @@ func _test_degenerate_cell_size() -> void:
 	)
 
 
-# The deterministic subclasses must return the same INDICES for the same point set
-# regardless of how the grid was filled. The base classes deliberately do not — they
-# break ties by arrival, and arrival follows insertion history — so this also pins
-# the difference between the two, and fails if the subclass ever stops overriding.
-func _test_deterministic_variant() -> void:
+# nearest-K must return the same INDICES for the same point set regardless of how
+# the grid was filled. Ties order by index, so insertion order, removals and which
+# internal path ran are all invisible in the result. This is the property lockstep
+# and replay callers hash against, and it is easy to lose to a well-meaning edit of
+# the top-k comparator, so it is pinned hard.
+func _test_tie_determinism() -> void:
 	# Half the points sit on one spot, half on another, both equidistant from the
 	# query — so every comparison is a tie and tie-breaking decides the whole answer.
 	var tied: PackedVector2Array = []
@@ -376,122 +377,118 @@ func _test_deterministic_variant() -> void:
 		tied[i] = Vector2(10.0, 10.0) if i % 2 == 0 else Vector2(10.0, 12.0)
 	var center: Vector2 = Vector2(10.0, 11.0)
 
-	var forward: SpatialHash2DDeterministic = SpatialHash2DDeterministic.new(CELL)
+	var forward: SpatialHash2D = SpatialHash2D.new(CELL)
 	forward.build(tied)
-	var reverse: SpatialHash2DDeterministic = SpatialHash2DDeterministic.new(CELL)
+	var reverse: SpatialHash2D = SpatialHash2D.new(CELL)
 	for i: int in 12:
 		reverse.add(11 - i, tied[11 - i])
 	var a: PackedInt32Array = []
 	var b: PackedInt32Array = []
 	forward.query_nearest(tied, center, 5, a)
 	reverse.query_nearest(tied, center, 5, b)
-	_check(_eq_int(a, b), "2D deterministic: insertion order does not change indices")
+	_check(_eq_int(a, b), "2D ties: insertion order does not change indices")
 	_check(
 		_eq_float(_dists_2d(tied, a, center), _brute_2d_nearest_dists(tied, center, 5)),
-		"2D deterministic: still a correct nearest set",
+		"2D ties: still a correct nearest set",
 	)
-	# Removing and re-adding a point moves its key to the end of the Dictionary's
-	# iteration order — the subclass must be immune to that too.
-	reverse.remove(0, tied[0])
-	reverse.add(0, tied[0])
+	# Removing and re-adding a point reshuffles its bucket: swap-back moves the tail
+	# into the hole, then the re-add appends. Churn index 6, not 0 — index 0 sits at
+	# the tail of the reverse-built bucket, where swap-back is a no-op and nothing
+	# would actually be reordered.
+	reverse.remove(6, tied[6])
+	reverse.add(6, tied[6])
 	var c: PackedInt32Array = []
 	reverse.query_nearest(tied, center, 5, c)
-	_check(_eq_int(a, c), "2D deterministic: churn does not change indices")
+	_check(_eq_int(a, c), "2D ties: churn does not change indices")
 
 	var tied3: PackedVector3Array = []
 	tied3.resize(12)
 	for i: int in 12:
 		tied3[i] = Vector3(10.0, 10.0, 0.0) if i % 2 == 0 else Vector3(10.0, 12.0, 0.0)
 	var center3: Vector3 = Vector3(10.0, 11.0, 0.0)
-	var forward3: SpatialHash3DDeterministic = SpatialHash3DDeterministic.new(CELL)
+	var forward3: SpatialHash3D = SpatialHash3D.new(CELL)
 	forward3.build(tied3)
-	var reverse3: SpatialHash3DDeterministic = SpatialHash3DDeterministic.new(CELL)
+	var reverse3: SpatialHash3D = SpatialHash3D.new(CELL)
 	for i: int in 12:
 		reverse3.add(11 - i, tied3[11 - i])
 	var a3: PackedInt32Array = []
 	var b3: PackedInt32Array = []
 	forward3.query_nearest(tied3, center3, 5, a3)
 	reverse3.query_nearest(tied3, center3, 5, b3)
-	_check(_eq_int(a3, b3), "3D deterministic: insertion order does not change indices")
+	_check(_eq_int(a3, b3), "3D ties: insertion order does not change indices")
 	_check(
 		_eq_float(_dists_3d(tied3, a3, center3), _brute_3d_nearest_dists(tied3, center3, 5)),
-		"3D deterministic: still a correct nearest set",
+		"3D ties: still a correct nearest set",
 	)
 
-	# The base class is expected to diverge here. If this ever stops being true the
-	# subclass has become redundant — worth knowing either way.
-	var base_fwd: SpatialHash2D = SpatialHash2D.new(CELL)
-	base_fwd.build(tied)
-	var base_rev: SpatialHash2D = SpatialHash2D.new(CELL)
-	for i: int in 12:
-		base_rev.add(11 - i, tied[11 - i])
-	var d: PackedInt32Array = []
-	var e: PackedInt32Array = []
-	base_fwd.query_nearest(tied, center, 5, d)
-	base_rev.query_nearest(tied, center, 5, e)
-	_check(
-		not _eq_int(d, e),
-		"base class ties still follow insertion order (subclass earns its keep)",
-	)
+	# Ties must resolve to the LOWEST indices, not merely to a stable set — that is
+	# the specific total order a caller can rely on without reading the source.
+	var lowest: PackedInt32Array = [0, 1, 2, 3, 4]
+	_check(_eq_int(a, lowest), "ties resolve to the lowest indices, not just stably")
 
 	# The cases above tie WITHIN one cell and terminate at ring 0, so they never
-	# reach the sparse-sweep fallback. The subclass claims its answer is independent
-	# of which internal path ran, so pin that: points tied ACROSS distant cells with
+	# reach the sparse-sweep fallback. The answer must not depend on which internal
+	# path ran either, so pin that: points tied ACROSS distant cells with
 	# a cell_size small enough that the ring walk gives up and sweeps instead.
 	var far: PackedVector2Array = []
 	far.resize(12)
 	for i: int in 12:
 		far[i] = Vector2(100.0, 0.0) if i % 2 == 0 else Vector2(-100.0, 0.0)
-	var far_fwd: SpatialHash2DDeterministic = SpatialHash2DDeterministic.new(0.5)
+	var far_fwd: SpatialHash2D = SpatialHash2D.new(0.5)
 	far_fwd.build(far)
-	var far_rev: SpatialHash2DDeterministic = SpatialHash2DDeterministic.new(0.5)
+	var far_rev: SpatialHash2D = SpatialHash2D.new(0.5)
 	for i: int in 12:
 		far_rev.add(11 - i, far[11 - i])
 	var f: PackedInt32Array = []
 	var g: PackedInt32Array = []
 	far_fwd.query_nearest(far, Vector2.ZERO, 5, f)
 	far_rev.query_nearest(far, Vector2.ZERO, 5, g)
-	_check(_eq_int(f, g), "2D deterministic: cross-cell ties agree via the sweep fallback")
+	_check(_eq_int(f, g), "2D ties: cross-cell ties agree via the sweep fallback")
 	_check(
 		_eq_float(_dists_2d(far, f, Vector2.ZERO), _brute_2d_nearest_dists(far, Vector2.ZERO, 5)),
-		"2D deterministic: sweep fallback still a correct nearest set",
+		"2D ties: sweep fallback still a correct nearest set",
 	)
 
 	var far3: PackedVector3Array = []
 	far3.resize(12)
 	for i: int in 12:
 		far3[i] = Vector3(100.0, 0.0, 0.0) if i % 2 == 0 else Vector3(-100.0, 0.0, 0.0)
-	var far3_fwd: SpatialHash3DDeterministic = SpatialHash3DDeterministic.new(0.5)
+	var far3_fwd: SpatialHash3D = SpatialHash3D.new(0.5)
 	far3_fwd.build(far3)
-	var far3_rev: SpatialHash3DDeterministic = SpatialHash3DDeterministic.new(0.5)
+	var far3_rev: SpatialHash3D = SpatialHash3D.new(0.5)
 	for i: int in 12:
 		far3_rev.add(11 - i, far3[11 - i])
 	var f3: PackedInt32Array = []
 	var g3: PackedInt32Array = []
 	far3_fwd.query_nearest(far3, Vector3.ZERO, 5, f3)
 	far3_rev.query_nearest(far3, Vector3.ZERO, 5, g3)
-	_check(_eq_int(f3, g3), "3D deterministic: cross-cell ties agree via the sweep fallback")
+	_check(_eq_int(f3, g3), "3D ties: cross-cell ties agree via the sweep fallback")
 	_check(
 		_eq_float(_dists_3d(far3, f3, Vector3.ZERO), _brute_3d_nearest_dists(far3, Vector3.ZERO, 5)),
-		"3D deterministic: sweep fallback still a correct nearest set",
+		"3D ties: sweep fallback still a correct nearest set",
 	)
 
-	# Over a random cloud with no ties, both classes must agree exactly.
+	# Same property over a random cloud: a grid churned by remove/add must answer
+	# identically to one freshly built, index for index.
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 	rng.seed = SEED ^ 0xBEEF
 	var pos: PackedVector2Array = _random_2d(rng, N)
-	var plain: SpatialHash2D = SpatialHash2D.new(CELL)
-	var det: SpatialHash2DDeterministic = SpatialHash2DDeterministic.new(CELL)
-	plain.build(pos)
-	det.build(pos)
+	var fresh: SpatialHash2D = SpatialHash2D.new(CELL)
+	fresh.build(pos)
+	var churned: SpatialHash2D = SpatialHash2D.new(CELL)
+	churned.build(pos)
+	for i: int in N:
+		if i % 5 == 0:
+			churned.remove(i, pos[i])
+			churned.add(i, pos[i])
 	for trial: int in TRIALS:
 		var c2: Vector2 = Vector2(rng.randf_range(0.0, WORLD), rng.randf_range(0.0, WORLD))
 		var k: int = rng.randi_range(1, 10)
-		var p_out: PackedInt32Array = []
-		var d_out: PackedInt32Array = []
-		plain.query_nearest(pos, c2, k, p_out)
-		det.query_nearest(pos, c2, k, d_out)
-		_check(_eq_int(p_out, d_out), "untied cloud: deterministic matches base exactly (k=%d)" % k)
+		var f_out: PackedInt32Array = []
+		var c_out: PackedInt32Array = []
+		fresh.query_nearest(pos, c2, k, f_out)
+		churned.query_nearest(pos, c2, k, c_out)
+		_check(_eq_int(f_out, c_out), "churned grid matches a fresh build exactly (k=%d)" % k)
 
 
 # Every distance ties, so the k-th cut is decided entirely by tie-breaking.

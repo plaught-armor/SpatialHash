@@ -76,7 +76,7 @@ Both `SpatialHash2D` and `SpatialHash3D` (swap `Vector2`→`Vector3`):
 
 ## Determinism (lockstep netcode, replay verification)
 
-`query_nearest` returns *a* correct k-nearest set — the distances are exact and unique. Which of several **exactly equidistant** points you get is not pinned: the base classes break ties by whichever the scan reached first, and that follows bucket order, which follows insertion history. Two grids holding identical points return identical distances but can return disjoint index sets:
+`query_nearest` is deterministic in its **identities**, not just its distances. Among points at exactly equal distance it returns the lowest indices, so the result is a pure function of the point set and the query — independent of insertion order, of removals, and of which internal path the query took:
 
 ```gdscript
 var forward := SpatialHash2D.new(8.0)
@@ -84,16 +84,10 @@ forward.build(points)                         # inserted 0, 1, 2, ...
 var reverse := SpatialHash2D.new(8.0)
 for i in range(points.size() - 1, -1, -1):    # same points, opposite order
     reverse.add(i, points[i])
-# same distances, different indices, when points tie exactly
+# identical results, including on exact ties
 ```
 
-Fine for gameplay — you asked for *the nearest 5*, and you got five genuinely nearest. It matters only if you hash returned **indices** across machines.
-
-For that, use `SpatialHash2DDeterministic` / `SpatialHash3DDeterministic`. Same API (they subclass the originals), but candidates are ordered by *(distance, then index)* — a total order, so the result is a pure function of the point set and the query, independent of insertion order, removals, or which internal path the query took. Costs 14–18% on `query_nearest`; nothing else changes.
-
-```gdscript
-var _hash := SpatialHash2DDeterministic.new(8.0)   # drop-in; everything else identical
-```
+That costs under 10% on `query_nearest` versus breaking ties by arrival, which is cheap enough not to make you opt in. It matters if you hash returned **indices** across machines; if you don't, it just means the answer never wobbles.
 
 Three things it does **not** give you:
 
